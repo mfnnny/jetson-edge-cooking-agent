@@ -1,0 +1,182 @@
+"""LangGraph 多模态烹饪状态机：支持纯文本事件，也支持 YOLO 关键帧 + Qwen-VL 看图。"""
+
+from __future__ import annotations
+
+import json
+from typing import Literal, TypedDict
+from urllib.request import Request, urlopen
+
+from langgraph.graph import END, START, StateGraph
+
+QWEN_URL = "http://127.0.0.1:8080/v1/chat/completions"
+MAX_HISTORY = 12
+
+RECIPES = {
+    "tomato_egg": """菜名：番茄炒蛋
+步骤：
+1. 切番茄：用刀在砧板上切番茄。
+2. 打鸡蛋：把鸡蛋打入碗中搅拌。
+3. 炒鸡蛋：把鸡蛋倒入锅中用锅铲翻炒后盛出。
+4. 炒番茄并合炒：番茄下锅翻炒出汁，倒回鸡蛋翻炒盛入盘中出锅。
+""",
+    "scrambled_eggs": """菜名：蘑菇芝士炒蛋
+步骤：
+1. 备菜处理食材：清洗或切好蘑菇、准备芝士和配料。
+2. 打散鸡蛋：将鸡蛋打入碗中，用勺子或叉子搅拌均匀。
+3. 炒制食材与蛋液：在平底锅中翻炒蘑菇并倒入蛋液、加入芝士翻炒至凝固。
+4. 出锅装盘：将炒好的蘑菇芝士炒蛋盛入盘中完成制作。
+""",
+}
+
+SYSTEM_PROMPT = """你是部署在厨房里的多模态烹饪引导助手。
+你会收到：菜谱、当前所在步骤号、已完成步骤、历史观察记忆、当前时间戳、YOLO检测到的物体提示，以及（可选）当前厨房画面。
+请严格只输出一个 JSON 对象，不要输出任何多余文字，字段如下：
+{
+  "observation": "用一句话简短客观描述画面中正在发生什么（若画面是片头文字/无关画面则写'无关画面'）",
+  "status": "in_progress" | "step_completed" | "warning" | "all_done" | "ignore",
+  "next_step": 整数（步骤完成时+1；全部完成/进行中/警告/忽略时保持当前步骤号）,
+  "message": "如果要提醒用户，写一句简短的中文下一步指导、纠错或完成祝贺；否则留空字符串"
+}
+判断规则：
+- 若画面是字幕、片头、黑屏或明显与做菜无关 -> status 填 "ignore"，message 填 ""。
+- 若画面显示正在进行当前步骤，尚未结束 -> status 填 "in_progress"，message 填 ""。
+- 若画面明确表明当前步骤已完成，或已开始下一步的操作 -> 若还有下一步，填 "step_completed"、next_step+1 并给出下一步指导；若已是最后一步完成装盘，填 "all_done" 并祝贺出锅。
+- 若明显漏步或拿错工具 -> status 填 "warning"，保持原步骤号并简短纠错。
+"""
+
+
+class CookingState(TypedDict):
+    recipe: str
+    current_step: int
+    completed_steps: list[str]
+    event_history: list[str]
+    timestamp_str: str
+    latest_event: str          # 纯文本事件或 YOLO 物体提示
+    image_b64: str             # 可选：512px 关键帧 JPEG base64（阅后即焚，不存历史）
+    observation: str           # Qwen-VL 本轮压缩出的客观事实描述
+    status: str
+    message: str
+    last_guidance: str
+
+
+def call_local_qwen(user_text: str, image_b64: str = "") -> dict:
+    """调用本地 llama-server（自动兼容纯文本模式与多模态看图模式）。"""
+    if image_b64:
+        user_content = [
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
+            {"type": "text", "text": user_text},
+        ]
+    else:
+        user_content = user_text
+
+    payload = {
+        "model": "qwen-local",
+        "max_tokens": 256,
+        "temperature": 0.1,
+        "chat_template_kwargs": {"enable_thinking": False},
+        "response_format": {"type": "json_object"},
+        "messages": [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ],
+    }
+    req = Request(
+        QWEN_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(req, timeout=60) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    return json.loads(data["choices"][0]["message"]["content"])
+
+
+def analyze_event(state: CookingState) -> dict:
+    """节点1（多模态大脑分析站）：看图 + 结合历史文本记忆推理当前进度。"""
+    prompt = (
+        f"{state['recipe']}\n"
+        f"当前步骤号：第 {state['current_step']} 步\n"
+        f"已完成步骤：{state['completed_steps']}\n"
+        f"历史观察记忆：{state['event_history']}\n"
+        f"当前时间：{state['timestamp_str']}\n"
+        f"视觉快系统提示：{state['latest_event']}\n"
+    )
+    result = call_local_qwen(prompt, image_b64=state.get("image_b64", ""))
+
+    status = result.get("status", "in_progress")
+    next_step = int(result.get("next_step", state["current_step"]))
+    observation = result.get("observation", "").strip()
+    message = result.get("message", "").strip()
+
+    # 关键记忆管理：图片阅后即焚，只把非 ignore 的一句话文本观察记入滑动窗口
+    history = list(state["event_history"])
+    if status != "ignore" and observation:
+        history = (history + [f"[{state['timestamp_str']}] {observation}"])[-MAX_HISTORY:]
+
+    completed = list(state["completed_steps"])
+    if status in ("step_completed", "all_done"):
+        tag = f"第{state['current_step']}步已完成"
+        if tag not in completed:
+            completed.append(tag)
+
+    return {
+        "event_history": history,
+        "completed_steps": completed,
+        "current_step": next_step,
+        "observation": observation,
+        "status": status,
+        "message": message,
+        "image_b64": "",  # 立刻释放本轮图片引用
+    }
+
+
+def silent_wait(state: CookingState) -> dict:
+    """节点2（静默站）：进行中或无关画面，不打扰用户。"""
+    return {}
+
+
+def print_message(state: CookingState) -> dict:
+    """节点3（播报站）：打印指导/纠错，并记录防复读。"""
+    print(
+        f"  >>> [{state['status']}] 当前步骤: 第 {state['current_step']} 步 | "
+        f"指导: {state['message']}",
+        flush=True,
+    )
+    return {"last_guidance": state["message"]}
+
+
+def route_action(state: CookingState) -> Literal["silent_wait", "print_message"]:
+    """条件边：只有需要提醒且不是重复话术时才走向播报站。"""
+    need_speak = state["status"] in ("step_completed", "warning", "all_done")
+    not_repeat = bool(state["message"]) and state["message"] != state["last_guidance"]
+    if need_speak and not_repeat:
+        return "print_message"
+    return "silent_wait"
+
+
+def build_graph():
+    builder = StateGraph(CookingState)
+    builder.add_node("analyze_event", analyze_event)
+    builder.add_node("silent_wait", silent_wait)
+    builder.add_node("print_message", print_message)
+
+    builder.add_edge(START, "analyze_event")
+    builder.add_conditional_edges("analyze_event", route_action)
+    builder.add_edge("silent_wait", END)
+    builder.add_edge("print_message", END)
+    return builder.compile()
+
+
+def make_initial_state(recipe_key: str = "scrambled_eggs") -> CookingState:
+    return {
+        "recipe": RECIPES[recipe_key],
+        "current_step": 1,
+        "completed_steps": [],
+        "event_history": [],
+        "timestamp_str": "00:00.0",
+        "latest_event": "",
+        "image_b64": "",
+        "observation": "",
+        "status": "in_progress",
+        "message": "",
+        "last_guidance": "",
+    }

@@ -1,0 +1,12 @@
+{"type": "start", "start_sec": 54.15, "end_sec": 54.95, "subject": "drawer", "relation": "位于/进入", "object": "bowl", "text": "[00:54.2] 开始: drawer 位于/进入 bowl"}
+{"type": "start", "start_sec": 54.35, "end_sec": 55.36, "subject": "drawer", "relation": "位于/进入", "object": "plate", "text": "[00:54.4] 开始: drawer 位于/进入 plate"}
+{"type": "start", "start_sec": 55.46, "end_sec": 56.56, "subject": "hand:right", "relation": "接触/操作", "object": "bowl", "text": "[00:55.5] 开始: hand:right 接触/操作 bowl"}
+{"type": "start", "start_sec": 55.66, "end_sec": 56.86, "subject": "hand:right", "relation": "接触/操作", "object": "plate", "text": "[00:55.7] 开始: hand:right 接触/操作 plate"}
+{"type": "start", "start_sec": 61.06, "end_sec": 61.86, "subject": "spoon", "relation": "位于/进入", "object": "bowl", "text": "[01:01.1] 开始: spoon 位于/进入 bowl"}
+{"type": "end", "start_sec": 54.15, "end_sec": 60.36, "duration_sec": 6.21, "subject": "drawer", "relation": "位于/进入", "object": "bowl", "text": "[00:54.2 - 01:00.4] 完成持续动作: drawer 位于/进入 bowl (持续6.2秒)"}
+{"type": "end", "start_sec": 55.46, "end_sec": 60.46, "duration_sec": 5.0, "subject": "hand:right", "relation": "接触/操作", "object": "bowl", "text": "[00:55.5 - 01:00.5] 完成持续动作: hand:right 接触/操作 bowl (持续5.0秒)"}
+{"type": "end", "start_sec": 54.35, "end_sec": 60.76, "duration_sec": 6.41, "subject": "drawer", "relation": "位于/进入", "object": "plate", "text": "[00:54.4 - 01:00.8] 完成持续动作: drawer 位于/进入 plate (持续6.4秒)"}
+{"type": "end", "start_sec": 55.66, "end_sec": 60.76, "duration_sec": 5.11, "subject": "hand:right", "relation": "接触/操作", "object": "plate", "text": "[00:55.7 - 01:00.8] 完成持续动作: hand:right 接触/操作 plate (持续5.1秒)"}
+{"type": "end", "start_sec": 61.06, "end_sec": 62.86, "duration_sec": 1.8, "subject": "spoon", "relation": "位于/进入", "object": "bowl", "text": "[01:01.1 - 01:02.9] 完成持续动作: spoon 位于/进入 bowl (持续1.8秒)"}
+{"type": "start", "start_sec": 77.78, "end_sec": 78.68, "subject": "tray", "relation": "位于/进入", "object": "pan", "text": "[01:17.8] 开始: tray 位于/进入 pan"}
+{"type": "end", "start_sec": 77.78, "end_sec": 79.18, "duration_sec": 1.4, "subject": "tray", "relation": "位于/进入", "object": "pan", "text": "[01:17.8 - 01:19.2] 完成持续动作: tray 位于/进入 pan (持续1.4秒)"}

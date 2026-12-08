@@ -1,0 +1,25 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Model weights & hardware-specific engines (use GitHub Releases instead)
+*.pt
+*.pth
+*.onnx
+*.engine
+*.gguf
+
+# Media & large outputs
+*.mp4
+*.webm
+*.avi
+*.mov
+*.mkv
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/

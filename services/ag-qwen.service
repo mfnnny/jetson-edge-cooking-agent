@@ -1,0 +1,11 @@
+[Unit]
+Description=Local Qwen HTTP inference server
+
+[Service]
+EnvironmentFile=%h/.config/ag-qwen.env
+ExecStart=/bin/sh -c 'exec "$$LLAMA_SERVER" -m "$$QWEN_GGUF" --alias qwen-local --host 127.0.0.1 --port 8080 -c 4096'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
