@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from typing import Literal, TypedDict
-from urllib.error import HTTPError, URLError
+from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 from langgraph.graph import END, START, StateGraph
@@ -60,6 +60,7 @@ class CookingState(TypedDict):
     status: str
     message: str
     last_guidance: str
+    last_call_ok: bool
 
 
 def call_local_qwen(user_text: str, image_b64: str = "") -> dict:
@@ -93,9 +94,9 @@ def call_local_qwen(user_text: str, image_b64: str = "") -> dict:
             data = json.loads(resp.read().decode("utf-8"))
         content = data["choices"][0]["message"]["content"]
         return json.loads(content)
-    except (URLError, HTTPError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+    except (URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
         print(f"  [WARN] local VLM call failed ({exc}); degrading to ignore", flush=True)
-        return {"status": "ignore", "observation": "", "message": ""}
+        return {"_error": True, "status": "ignore", "observation": "", "message": ""}
 
 
 def _count_recipe_steps(recipe_text: str) -> int:
@@ -114,6 +115,7 @@ def analyze_event(state: CookingState) -> dict:
         f"视觉快系统提示：{state['latest_event']}\n"
     )
     result = call_local_qwen(prompt, image_b64=state.get("image_b64", ""))
+    call_ok = not bool(result.get("_error", False))
 
     cur_step = state["current_step"]
     max_steps = _count_recipe_steps(state["recipe"])
@@ -155,6 +157,7 @@ def analyze_event(state: CookingState) -> dict:
         "status": status,
         "message": message,
         "image_b64": "",  # 立刻释放本轮图片引用
+        "last_call_ok": call_ok,
     }
 
 
@@ -208,4 +211,5 @@ def make_initial_state(recipe_key: str = "scrambled_eggs") -> CookingState:
         "status": "in_progress",
         "message": "",
         "last_guidance": "",
+        "last_call_ok": True,
     }

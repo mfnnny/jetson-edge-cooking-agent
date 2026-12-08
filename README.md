@@ -66,7 +66,7 @@ jetson-edge-cooking-agent/
 │   ├── cooking_live.py          # Fast-Slow dual-system entrypoint
 │   └── start_qwen.py            # Memory-tuned llama-server launcher
 ├── agent/
-│   └── cooking_graph.py         # 5-state LangGraph StateGraph & memory policy
+│   └── cooking_graph.py         # 3-node LangGraph StateGraph (5 statuses) & memory policy
 ├── vision/
 │   ├── visor_events.py          # TensorRT instance segmentation -> interaction events
 │   └── runs/
@@ -78,32 +78,44 @@ jetson-edge-cooking-agent/
 └── LICENSE
 ```
 
-> Weights (`.pt` / `.onnx`), device-specific TensorRT `.engine` files, and raw videos are excluded from Git. Export the `.engine` directly on your target Jetson device.
+> Weights (`.pt` / `.onnx`), device-specific TensorRT `.engine` files, and raw videos are excluded from Git. Pre-trained `yolo26n_visor_seg.pt` weights are available upon request (or via GitHub Releases once uploaded); export the `.engine` directly on your target Jetson device.
 
 ## Quick Start
 
 > **Jetson OpenCV note**: JetPack ships with a CUDA-enabled OpenCV build. Avoid overwriting it with `pip install opencv-python` on Jetson; install only `ultralytics`, `numpy`, and `langgraph` if OpenCV is already present.
 
+### 1. Build `llama.cpp` with CUDA support (outside this repo)
 ```bash
-# 1. Build llama.cpp with CUDA support on Jetson
 git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 cmake -B build -DGGML_CUDA=ON && cmake --build build -j
+```
 
-# 2. Export TensorRT FP16 engine on Jetson
+### 2. Export engine & run pipeline (from this repo root)
+```bash
+# Export TensorRT FP16 engine on Jetson (place yolo26n_visor_seg.pt under vision/)
 yolo export model=vision/yolo26n_visor_seg.pt format=engine half=True imgsz=640
 
-# 3. Launch local quantized VLM server (override paths via env vars if needed)
+# Launch local quantized VLM server (override paths via env vars if needed)
 export LLAMA_SERVER=/path/to/llama-server
 export QWEN_GGUF=/path/to/Qwen3.5-4B-Q4_K_M.gguf
 export QWEN_MMPROJ=/path/to/mmproj-F16.gguf
 python3 app/start_qwen.py
 
-# 4. Run the Fast-Slow pipeline as a module
+# Run the Fast-Slow pipeline as a module
 python3 -m app.cooking_live \
   --video path/to/video.mp4 \
   --recipe scrambled_eggs \
   --model vision/yolo26n_visor_seg.engine
 ```
+
+### Optional: Run VLM server via `systemd`
+Create `~/.config/ag-qwen.env`:
+```ini
+LLAMA_SERVER=/home/nvidia/llama.cpp/build/bin/llama-server
+QWEN_GGUF=/home/nvidia/models/qwen3.5-vl-4B/Qwen3.5-4B-Q4_K_M.gguf
+QWEN_MMPROJ=/home/nvidia/models/qwen3.5-vl-4B/mmproj-F16.gguf
+```
+Then install and enable `services/ag-qwen.service` under `~/.config/systemd/user/`.
 
 ## License
 

@@ -97,6 +97,7 @@ def main() -> None:
     yolo_frames = 0
     yolo_time = 0.0
     vlm_calls = 0
+    vlm_failures = 0
     vlm_time = 0.0
 
     last_trigger_t = -999.0
@@ -135,10 +136,12 @@ def main() -> None:
                 tv0 = time.perf_counter()
                 state = graph.invoke(state)
                 dt_vlm = time.perf_counter() - tv0
-                vlm_time += dt_vlm
-                vlm_calls += 1
-
-                print(f"  [Qwen-VL {dt_vlm:.2f}s | {state['status']}] 观察: {state['observation']}", flush=True)
+                if state.get("last_call_ok", True):
+                    vlm_time += dt_vlm
+                    vlm_calls += 1
+                    print(f"  [Qwen-VL {dt_vlm:.2f}s | {state['status']}] 观察: {state['observation']}", flush=True)
+                else:
+                    vlm_failures += 1
                 last_trigger_t = t_sec
                 last_objs = cur_objs
 
@@ -151,9 +154,14 @@ def main() -> None:
     cap.release()
     avg_yolo_ms = (yolo_time / yolo_frames * 1000.0) if yolo_frames else 0.0
     avg_vlm_s = (vlm_time / vlm_calls) if vlm_calls else 0.0
+    total_vlm_attempts = vlm_calls + vlm_failures
     print("\n===== Fast-Slow 双系统实测统计 =====", flush=True)
     print(f"快系统 YOLO 扫描帧数: {yolo_frames} | 平均单帧: {avg_yolo_ms:.1f} ms", flush=True)
-    print(f"慢系统 Qwen-VL 唤醒次数: {vlm_calls} 次 (过滤掉 {(1 - vlm_calls / max(yolo_frames, 1)) * 100:.1f}% 冗余帧) | 平均耗时: {avg_vlm_s:.2f} s/次", flush=True)
+    print(
+        f"慢系统 Qwen-VL 成功唤醒: {vlm_calls} 次 | 失败降级: {vlm_failures} 次 "
+        f"(过滤掉 {(1 - total_vlm_attempts / max(yolo_frames, 1)) * 100:.1f}% 采样帧) | 成功均值: {avg_vlm_s:.2f} s/次",
+        flush=True,
+    )
 
 
 if __name__ == "__main__":
