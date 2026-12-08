@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal, TypedDict
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from langgraph.graph import END, START, StateGraph
 
 QWEN_URL = "http://127.0.0.1:8080/v1/chat/completions"
 MAX_HISTORY = 12
+VALID_STATUSES = {"in_progress", "step_completed", "warning", "all_done", "ignore"}
 
 RECIPES = {
     "tomato_egg": """菜名：番茄炒蛋
@@ -85,9 +88,19 @@ def call_local_qwen(user_text: str, image_b64: str = "") -> dict:
         data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"},
     )
-    with urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return json.loads(data["choices"][0]["message"]["content"])
+    try:
+        with urlopen(req, timeout=60) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        content = data["choices"][0]["message"]["content"]
+        return json.loads(content)
+    except (URLError, HTTPError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
+        print(f"  [WARN] local VLM call failed ({exc}); degrading to ignore", flush=True)
+        return {"status": "ignore", "observation": "", "message": ""}
+
+
+def _count_recipe_steps(recipe_text: str) -> int:
+    steps = re.findall(r"^\s*\d+\.", recipe_text, flags=re.MULTILINE)
+    return max(len(steps), 1)
 
 
 def analyze_event(state: CookingState) -> dict:
@@ -102,10 +115,26 @@ def analyze_event(state: CookingState) -> dict:
     )
     result = call_local_qwen(prompt, image_b64=state.get("image_b64", ""))
 
-    status = result.get("status", "in_progress")
-    next_step = int(result.get("next_step", state["current_step"]))
-    observation = result.get("observation", "").strip()
-    message = result.get("message", "").strip()
+    cur_step = state["current_step"]
+    max_steps = _count_recipe_steps(state["recipe"])
+
+    raw_status = str(result.get("status", "in_progress")).strip()
+    status = raw_status if raw_status in VALID_STATUSES else "ignore"
+
+    try:
+        raw_next = int(result.get("next_step", cur_step))
+    except (ValueError, TypeError):
+        raw_next = cur_step
+
+    if status == "step_completed":
+        next_step = min(max(raw_next, cur_step + 1), cur_step + 1, max_steps)
+    elif status == "all_done":
+        next_step = max_steps
+    else:
+        next_step = cur_step
+
+    observation = str(result.get("observation", "")).strip()
+    message = str(result.get("message", "")).strip()
 
     # 关键记忆管理：图片阅后即焚，只把非 ignore 的一句话文本观察记入滑动窗口
     history = list(state["event_history"])
