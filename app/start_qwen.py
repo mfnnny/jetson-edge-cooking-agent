@@ -12,12 +12,12 @@ def main():
         raise SystemExit(f"推理程序没有执行权限：{server}")
     if not model.is_file():
         raise SystemExit(f"找不到模型：{model}")
-    if not mmproj.is_file():                                        # ← 新增
-        raise SystemExit(f"找不到视觉投影文件：{mmproj}")           # ← 新增
+    if not mmproj.is_file():
+        raise SystemExit(f"找不到视觉投影文件：{mmproj}")
     command = [
         str(server),
         "--model", str(model),
-        "--mmproj", str(mmproj),                                    # ← 新增：开启多模态看图能力
+        "--mmproj", str(mmproj),
         "--alias", "qwen-local",
         "--host", "127.0.0.1",
         "--port", "8080",
