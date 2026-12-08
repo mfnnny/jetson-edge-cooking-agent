@@ -181,6 +181,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-frames", type=int, default=0, help="最多处理多少帧（0 表示完整视频）")
     parser.add_argument("--save-video", action="store_true", help="保存带 Mask 可视化标注的视频")
     parser.add_argument("--with-qwen", action="store_true", help="实时将事件送入 agent/cooking_graph.py")
+    parser.add_argument("--recipe", default="scrambled_eggs", help="传给 cooking_graph.py 的菜谱键名")
     return parser.parse_args()
 
 
@@ -195,21 +196,13 @@ def main() -> None:
     qwen_app = None
     qwen_state = None
     if args.with_qwen:
-        sys.path.insert(0, str(PROJECT_ROOT / "agent"))
-        from cooking_graph import RECIPE, build_graph
+        if str(PROJECT_ROOT) not in sys.path:
+            sys.path.insert(0, str(PROJECT_ROOT))
+        from agent.cooking_graph import build_graph, make_initial_state
 
         qwen_app = build_graph()
-        qwen_state = {
-            "recipe": RECIPE,
-            "current_step": 1,
-            "completed_steps": [],
-            "event_history": [],
-            "latest_event": "",
-            "status": "in_progress",
-            "message": "",
-            "last_guidance": "",
-        }
-        print("已接入 LangGraph + 本地 Qwen 状态机", flush=True)
+        qwen_state = make_initial_state(args.recipe)
+        print(f"已接入 LangGraph + 本地 Qwen 状态机（菜谱: {args.recipe}）", flush=True)
 
     print(f"加载模型: {args.model}", flush=True)
     model = YOLO(str(args.model), task="segment")
@@ -250,6 +243,8 @@ def main() -> None:
                 log_file.write(json.dumps(ev, ensure_ascii=False) + "\n")
                 log_file.flush()
                 if qwen_app is not None and qwen_state is not None:
+                    ts_sec = float(ev.get("end_sec", ev.get("start_sec", 0.0)))
+                    qwen_state["timestamp_str"] = TemporalEventAggregator._fmt(ts_sec)
                     qwen_state["latest_event"] = ev["text"]
                     qwen_state = qwen_app.invoke(qwen_state)
 

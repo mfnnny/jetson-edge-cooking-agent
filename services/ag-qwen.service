@@ -3,7 +3,7 @@ Description=Local Qwen HTTP inference server
 
 [Service]
 EnvironmentFile=%h/.config/ag-qwen.env
-ExecStart=/bin/sh -c 'exec "$$LLAMA_SERVER" -m "$$QWEN_GGUF" --alias qwen-local --host 127.0.0.1 --port 8080 -c 4096'
+ExecStart=/bin/sh -c 'exec "$$LLAMA_SERVER" --model "$$QWEN_GGUF" --mmproj "$$QWEN_MMPROJ" --alias qwen-local --host 127.0.0.1 --port 8080 --ctx-size 4096 --parallel 1 --n-gpu-layers 99 --cache-type-k q8_0 --cache-type-v q8_0 --cache-ram 0 --flash-attn on'
 Restart=on-failure
 RestartSec=5
 
