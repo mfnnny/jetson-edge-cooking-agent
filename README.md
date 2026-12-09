@@ -1,5 +1,7 @@
 # jetson-edge-cooking-agent
 
+English | [简体中文](README_zh.md)
+
 A Fast-Slow dual-system cooking guidance pipeline running locally on an **8 GB Jetson Orin Nano** (JetPack 6.2, TensorRT 10.3).
 
 The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (model throughput: ~26.2 ms/frame, 38.2 FPS; live pipeline samples every 6th frame at ~5 FPS to save Jetson CPU/GPU budget) and computes pixel-level **hand-object interaction (HOI)** events directly on `160x160` binary masks (`vision/visor_events.py`). When a new interaction is confirmed (or during periodic heartbeat checks), the slow path forwards a 512px JPEG keyframe and structured HOI hints to a local quantized `Qwen3.5-VL-4B` (`llama.cpp`) orchestrated by a **3-node LangGraph `StateGraph`** (`analyze_event`, `silent_wait`, `print_message`) routing on **5 LLM-classified statuses**. A `--trigger jaccard` baseline mode is also retained for ablation comparison.
