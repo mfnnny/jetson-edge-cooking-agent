@@ -7,7 +7,7 @@ from typing import Literal, TypedDict
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from agent.recipe_store import load_recipes, retrieve_recipes
+from agent.recipe_store import load_recipes, recipe_steps, retrieve_recipes
 
 QWEN_URL = "http://127.0.0.1:8080/v1/chat/completions"
 MAX_HISTORY = 12
@@ -22,13 +22,13 @@ SYSTEM_PROMPT = """你是部署在厨房里的多模态烹饪引导助手。
 {
   "observation": "用25字以内的一句话客观描述画面中正在发生什么（若画面是片头文字/无关画面则写'无关画面'）",
   "status": "in_progress" | "step_completed" | "warning" | "all_done" | "ignore",
-  "message": "如果要提醒用户，用30字以内的中文给出下一步指导、纠错或完成祝贺；否则留空字符串"
+  "message": "仅在 status 为 warning 时用30字以内的中文给出具体纠错提醒；其他状态留空字符串"
 }
 判断规则：
 - 若画面是字幕、片头、黑屏或明显与做菜无关 -> status 填 "ignore"，message 填 ""。
 - 若画面显示正在进行当前步骤，尚未结束 -> status 填 "in_progress"，message 填 ""。
-- 若画面明确表明当前步骤已完成，或已开始下一步的操作 -> 若还有下一步，填 "step_completed" 并给出下一步指导；若已是最后一步完成装盘，填 "all_done" 并祝贺出锅。
-- 若明显漏步或拿错工具 -> status 填 "warning"，保持原步骤号并简短纠错。
+- 若画面明确表明当前步骤已完成，或已开始下一步的操作 -> 若还有下一步，填 "step_completed"；若已是最后一步完成装盘，填 "all_done"。
+- 若明显漏步或拿错工具 -> status 填 "warning"，并在 message 中简短纠错。
 """
 
 
@@ -126,7 +126,18 @@ def analyze_event(state: CookingState) -> dict:
         next_step = cur_step
 
     observation = str(result.get("observation", "")).strip()
-    message = str(result.get("message", "")).strip()
+    raw_message = str(result.get("message", "")).strip()
+    steps = recipe_steps(state["recipe"])
+    title = state.get("recipe_title") or "菜品"
+    if status == "step_completed":
+        next_desc = steps[next_step - 1] if 0 <= next_step - 1 < len(steps) else f"第 {next_step} 步"
+        message = f"第{cur_step}步已完成，下一步（第{next_step}步）：{next_desc}"
+    elif status == "all_done":
+        message = f"恭喜！{title}全部{max_steps}步已完成，可以享用啦！"
+    elif status == "warning":
+        message = raw_message or "请检查当前操作是否符合当前步骤要求。"
+    else:
+        message = ""
 
     history = list(state["event_history"])
     if status != "ignore" and observation:

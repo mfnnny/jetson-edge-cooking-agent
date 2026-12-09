@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from copy import deepcopy
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -17,12 +19,14 @@ class SharedDashboardState:
         self.log_path = log_path
         self._changed = threading.Condition()
         self._generation = 0
+        self._session_id = uuid.uuid4().hex[:12]
         self._recipe_id = ""
         self._steps = []
         self._state = {}
         self._guidance_status = ""
         self._guidance_revision = 0
         self._busy = False
+        self._retry_request = None
         self._fps = 0.0
         self._vlm_calls = self._vlm_failures = 0
         self._vlm_time = 0.0
@@ -36,10 +40,27 @@ class SharedDashboardState:
     def select_recipe(self, recipe: dict) -> None:
         with self._changed:
             self._generation += 1
+            self._session_id = uuid.uuid4().hex[:12]
             self._recipe_id = recipe["id"]
             self._steps = recipe_store.recipe_steps(recipe["content"])
             self._state = initial_state_for_recipe(recipe)
             self._guidance_status = ""
+            self._retry_request = None
+
+    def session_info(self) -> tuple[str, str]:
+        with self._changed:
+            return self._session_id, self._recipe_id
+
+    def pop_retry_request(self, generation: int, current_t_sec: float, max_age_sec: float = 15.0):
+        with self._changed:
+            req = self._retry_request
+            if req is None:
+                return None
+            if req.generation != generation or (current_t_sec - req.timestamp_sec) > max_age_sec:
+                self._retry_request = None
+                return None
+            self._retry_request = None
+            return req
 
     def progress(self) -> tuple[int, str, bool]:
         with self._changed:
@@ -52,16 +73,34 @@ class SharedDashboardState:
             self._busy = True
             return deepcopy(self._state)
 
-    def finish_vlm(self, generation: int, result: dict | None, record: dict | None) -> bool:
+    def finish_vlm(
+        self,
+        generation: int,
+        result: dict | None,
+        record: dict | None,
+        failed_request=None,
+        max_retries: int = 1,
+    ) -> bool:
         try:
             with self._changed:
                 if generation != self._generation:
+                    self._retry_request = None
                     return False
                 if record is not None:
                     self._vlm_calls += 1
                     self._vlm_time += record["latency_sec"]
+                    self._retry_request = None
+                    record.setdefault("session_id", self._session_id)
+                    record.setdefault("recipe_id", self._recipe_id)
                 else:
                     self._vlm_failures += 1
+                    if failed_request is not None and failed_request.retry_count < max_retries:
+                        self._retry_request = replace(
+                            failed_request,
+                            retry_count=failed_request.retry_count + 1,
+                        )
+                    else:
+                        self._retry_request = None
                 if result is not None:
                     if result.get("last_guidance") != self._state.get("last_guidance"):
                         self._guidance_status = result["status"]
@@ -91,8 +130,9 @@ class SharedDashboardState:
             if self._busy:
                 return None
             self._busy = True
+            session_id = self._session_id
         try:
-            return history_qa.answer_history_question(log_path, question)
+            return history_qa.answer_history_question(log_path, question, session_id=session_id)
         except FileNotFoundError:
             return self._no_history(question)
         finally:
@@ -132,6 +172,7 @@ class SharedDashboardState:
     def snapshot(self) -> dict:
         with self._changed:
             return {
+                "session_id": self._session_id,
                 "recipe_id": self._recipe_id,
                 "recipe_title": self._state.get("recipe_title", ""),
                 "steps": self._steps.copy(),

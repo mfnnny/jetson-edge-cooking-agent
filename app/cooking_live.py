@@ -125,18 +125,28 @@ class VLMRequest:
     reason: str
     hint: str
     image_b64: str
+    session_id: str = ""
+    recipe_id: str = ""
+    retry_count: int = 0
+
+
+MAX_RETRY_AGE_SEC = 15.0
+MAX_VLM_RETRIES = 1
 
 
 def run_vlm_request(graph, shared: SharedDashboardState, state: dict, request: VLMRequest) -> None:
     timestamp = fmt_time(request.timestamp_sec)
     result = record = None
     try:
-        print(f"[{timestamp}] 触发看图 ({request.reason}) | {request.hint}", flush=True)
+        prefix = "重试看图" if request.retry_count > 0 else "触发看图"
+        print(f"[{timestamp}] {prefix} ({request.reason}) | {request.hint}", flush=True)
         state.update(timestamp_str=timestamp, latest_event=request.hint, image_b64=request.image_b64)
         started = time.perf_counter()
         result = graph.invoke(state)
         if result.get("last_call_ok", True):
             record = {
+                "session_id": request.session_id,
+                "recipe_id": request.recipe_id,
                 "timestamp_sec": request.timestamp_sec,
                 "timestamp_str": timestamp,
                 "trigger_reason": request.reason,
@@ -151,7 +161,13 @@ def run_vlm_request(graph, shared: SharedDashboardState, state: dict, request: V
         result = None
         print(f"  [WARN] VLM 推理失败: {exc}", flush=True)
     finally:
-        accepted = shared.finish_vlm(request.generation, result, record)
+        accepted = shared.finish_vlm(
+            request.generation,
+            result,
+            record,
+            failed_request=None if record is not None else request,
+            max_retries=MAX_VLM_RETRIES,
+        )
     if record is not None and accepted:
         print(f"  [Qwen-VL {record['latency_sec']:.2f}s | {record['status']}] 观察: {record['observation']}", flush=True)
 
@@ -479,30 +495,53 @@ def run_capture(args, cap, name, yolo, graph, shared, worker) -> tuple[int, floa
                     if (cv2.waitKey(1) & 0xFF) in (ord("q"), 27):
                         break
 
-            if reason and not busy and status != "all_done":
-                prev_ts, prev_frame = closest_reference(references, t_sec)
-                image = frame
-                if prev_frame is not None:
-                    current = resize_frame(frame, max(1, args.keyframe_size // 2))
-                    image = build_pair_collage(prev_frame, prev_ts, current, t_sec, args.keyframe_size)
-                request = VLMRequest(generation, t_sec, reason, hint, encode_keyframe(image, args.keyframe_size))
-                if worker is not None:
-                    submitted = worker.submit(request)
-                else:
-                    state = shared.begin_vlm(generation)
-                    submitted = state is not None
+            if not busy and status != "all_done":
+                retry_req = shared.pop_retry_request(generation, t_sec, MAX_RETRY_AGE_SEC)
+                if retry_req is not None:
+                    if worker is not None:
+                        worker.submit(retry_req)
+                    else:
+                        state = shared.begin_vlm(generation)
+                        if state is not None:
+                            run_vlm_request(graph, shared, state, retry_req)
+                        del state
+                    del retry_req
+                    if worker is None and not (args.web or live_input) and shared.progress()[1] == "all_done":
+                        print("\n菜品已完成，提前结束引导！", flush=True)
+                        break
+                elif reason:
+                    prev_ts, prev_frame = closest_reference(references, t_sec)
+                    image = frame
+                    if prev_frame is not None:
+                        current = resize_frame(frame, max(1, args.keyframe_size // 2))
+                        image = build_pair_collage(prev_frame, prev_ts, current, t_sec, args.keyframe_size)
+                    session_id, recipe_id = shared.session_info()
+                    request = VLMRequest(
+                        generation,
+                        t_sec,
+                        reason,
+                        hint,
+                        encode_keyframe(image, args.keyframe_size),
+                        session_id=session_id,
+                        recipe_id=recipe_id,
+                    )
+                    if worker is not None:
+                        submitted = worker.submit(request)
+                    else:
+                        state = shared.begin_vlm(generation)
+                        submitted = state is not None
+                        if submitted:
+                            run_vlm_request(graph, shared, state, request)
+                        del state
+                    del request
                     if submitted:
-                        run_vlm_request(graph, shared, state, request)
-                    del state
-                del request
-                if submitted:
-                    last_trigger_t = t_sec
-                    last_objs = cur_objs
-                    pending_starts.clear()
-                    pending_ends.clear()
-                if worker is None and not (args.web or live_input) and shared.progress()[1] == "all_done":
-                    print("\n菜品已完成，提前结束引导！", flush=True)
-                    break
+                        last_trigger_t = t_sec
+                        last_objs = cur_objs
+                        pending_starts.clear()
+                        pending_ends.clear()
+                    if worker is None and not (args.web or live_input) and shared.progress()[1] == "all_done":
+                        print("\n菜品已完成，提前结束引导！", flush=True)
+                        break
 
         frame_idx += 1
 
