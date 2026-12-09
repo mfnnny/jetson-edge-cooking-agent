@@ -1,10 +1,10 @@
-# jetson-edge-cooking-agent
+﻿# jetson-edge-cooking-agent
 
-English | [简体中文](README_zh.md)
+[English](README.md) | [简体中文](README_zh.md)
 
 A Fast-Slow dual-system cooking guidance pipeline running locally on an **8 GB Jetson Orin Nano** (JetPack 6.2, TensorRT 10.3).
 
-The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (model throughput: ~26.2 ms/frame, 38.2 FPS; live pipeline samples every 6th frame at ~5 FPS to save Jetson CPU/GPU budget) and computes pixel-level **hand-object interaction (HOI)** events directly on `160x160` binary masks (`vision/visor_events.py`). When a new interaction is confirmed (or during periodic heartbeat checks), the slow path forwards a 512px JPEG keyframe and structured HOI hints to a local quantized `Qwen3.5-VL-4B` (`llama.cpp`) orchestrated by a **3-node LangGraph `StateGraph`** (`analyze_event`, `silent_wait`, `print_message`) routing on **5 LLM-classified statuses**. A `--trigger jaccard` baseline mode is also retained for ablation comparison.
+The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (model throughput: ~26.2 ms/frame, 38.2 FPS; live pipeline samples every 6th frame at ~5 FPS to save Jetson CPU/GPU budget) and computes pixel-level **hand-object interaction (HOI)** events directly on `160x160` binary masks (`vision/visor_events.py`). When an interaction begins or ends, or a heartbeat is due for an active relation or detected object, the slow path sends structured HOI hints and a JPEG showing **BEFORE / NOW** frames (384px maximum side by default) to a local quantized `Qwen3.5-VL-4B` (`llama.cpp`). A **3-node LangGraph `StateGraph`** (`analyze_event`, `silent_wait`, `print_message`) routes on **5 LLM-classified statuses**. The `--trigger jaccard` baseline remains available for ablation comparison.
 
 ## On-Device Visual Segmentation Preview
 
@@ -18,11 +18,13 @@ The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (mo
 
 ```mermaid
 flowchart LR
-    CAM["Camera / 720p Video"] --> FAST["Fast Path<br/>YOLO26n-seg TensorRT FP16<br/>~26 ms/frame · 25 MiB GPU"]
+    CAM["CSI / USB / Video"] --> FAST["Fast Path<br/>YOLO26n-seg TensorRT FP16<br/>~26 ms/frame · 25 MiB GPU"]
     FAST -- "160x160 Mask HOI +<br/>Temporal Debounce" --> GATE{"HOI Event Gate<br/>(or Jaccard Baseline)"}
-    GATE -- "512px Keyframe +<br/>Structured HOI Hints" --> AGENT["Slow Path<br/>3-Node LangGraph StateGraph<br/>(5 Statuses + Anti-Repetition)"]
+    GATE -- "BEFORE / NOW JPEG +<br/>Structured HOI Hints" --> AGENT["Slow Path<br/>3-Node LangGraph StateGraph<br/>(5 Statuses + Anti-Repetition)"]
+    FAST -- "Latest Mask JPEG" --> WEB["LAN Dashboard<br/>MJPEG + JSON"]
     AGENT <--> VLM["Local llama-server<br/>Qwen3.5-VL-4B Q4_K_M<br/>q8_0 KV Cache + FlashAttn"]
     AGENT --> OUT["Structured JSON Guidance<br/>& Warnings"]
+    OUT --> WEB
 ```
 
 ## Measured Performance (Jetson Orin Nano 8 GB)
@@ -56,8 +58,8 @@ Running a vision model and a 4B VLM concurrently on an 8 GB unified-memory Jetso
 
 ## Known Limitations & Roadmap
 
-- **Spatial relation heuristics & sample log**: Earlier heuristic rules triggered inverted container relations (e.g., `drawer` inside `bowl` in the sample log `vision/runs/test_scrambled_eggs_events.jsonl`, which was recorded before this fix) because any 15-pixel overlap matched regardless of area ratio. This has been fixed by adding large fixtures (`drawer`, `counter`, etc.) to `SURFACE_CLASSES` and requiring both `overlap >= 15 px`, `overlap / obj_area >= 0.20`, and `obj_area <= surf_area`. Under dim kitchen lighting, `YOLO26n-seg` can still confuse visually similar classes (`bowl`/`plate`), which is why the slow VLM path inspects the 512px keyframe rather than relying purely on detection labels.
-- **Debounce persistence window**: In `--trigger hoi` mode, `TemporalEventAggregator` retains an active relation for up to `max_gap` (1.5 s) after disappearance to prevent flicker. Immediately after switching actions (e.g., moving from `bowl` to `pan`), the previous relation may briefly remain in the "ongoing interactions" hint, though the VLM still sees the live 512px keyframe.
+- **Spatial relation heuristics & sample log**: Earlier heuristic rules triggered inverted container relations (e.g., `drawer` inside `bowl` in the sample log `vision/runs/test_scrambled_eggs_events.jsonl`, which was recorded before this fix) because any 15-pixel overlap matched regardless of area ratio. The containment rule excludes large fixtures (`drawer`, `counter`, etc.) on either side and requires `overlap >= 15 px`, `overlap / obj_area >= 0.20`, and `obj_area <= surf_area`. Under dim kitchen lighting, `YOLO26n-seg` can still confuse visually similar classes (`bowl`/`plate`), so the VLM also inspects the keyframe.
+- **Debounce persistence window**: In `--trigger hoi` mode, `TemporalEventAggregator` retains an active relation for up to `max_gap` (1.5 s) after disappearance to prevent flicker. Immediately after switching actions (e.g., moving from `bowl` to `pan`), the previous relation may briefly remain in the "ongoing interactions" hint, though the VLM still sees the current keyframe.
 - **Language note**: Recipe templates and VLM system prompts in `agent/cooking_graph.py` are currently written in Chinese for local testing; JSON schema keys and pipeline interfaces are in English.
 - **Context ceiling**: On 8 GB unified memory, keeping `--ctx-size` at `4096` is the practical ceiling; higher context sizes still push into Swap.
 - **Python fast-path wrapper**: `app/cooking_live.py` currently wraps the TensorRT engine via `ultralytics`. Planned next step is rewriting the pre/post-processing and TensorRT inference loop in C++ (CMake + TensorRT C++ API + CUDA streams) to further cut CPU overhead and memory footprint.
@@ -68,9 +70,13 @@ Running a vision model and a 4B VLM concurrently on an 8 GB unified-memory Jetso
 jetson-edge-cooking-agent/
 ├── app/
 │   ├── cooking_live.py          # Fast-Slow entrypoint (HOI mask trigger & Jaccard baseline)
+│   ├── web_server.py            # Standard-library HTTP server and embedded dashboard
 │   └── start_qwen.py            # Memory-tuned llama-server launcher
 ├── agent/
-│   └── cooking_graph.py         # 3-node LangGraph StateGraph (5 statuses) & memory policy
+│   ├── cooking_graph.py         # 3-node LangGraph StateGraph (5 statuses) & memory policy
+│   ├── history_qa.py            # Time-range question answering over JSONL logs
+│   ├── recipe_store.py          # Markdown recipe loading, retrieval and creation
+│   └── recipes/                # Built-in and user-added recipes
 ├── vision/
 │   ├── visor_events.py          # 160x160 Mask HOI extraction & temporal debounce (used by cooking_live.py)
 │   └── runs/
@@ -78,6 +84,9 @@ jetson-edge-cooking-agent/
 ├── services/
 │   └── ag-qwen.service          # systemd user unit for local VLM server
 ├── docs/assets/                 # On-device segmentation screenshots
+├── tests/                       # 32 offline unit tests (Milestone 1–3)
+├── README.md                    # English documentation
+├── README_zh.md                 # Chinese documentation (简体中文文档)
 ├── requirements.txt
 └── LICENSE
 ```
@@ -123,6 +132,43 @@ python3 -m app.cooking_live \
   --trigger jaccard \
   --model vision/yolo26n_visor_seg.engine
 ```
+
+Set `--keyframe-size` to adjust the maximum image side in pixels. The pipeline samples up to 10 small reference frames and picks the one closest to 2 seconds before the current frame, within a 1–4 second window. It sends a single frame when that window has no reference. Add `--no-pair-collage` for single-frame comparisons. Each successful VLM call appends one UTF-8 JSON record to `vision/runs/<video_stem>_vlm_log.jsonl`. Use `--log-jsonl PATH` to keep logs from separate runs or trigger modes apart.
+
+### CSI, USB and the headless LAN dashboard
+
+Choose exactly one input. `--csi` uses the Jetson Argus GStreamer pipeline at 1280 × 720 and 30 FPS. It requires an Argus-compatible CSI sensor and OpenCV built with GStreamer. `--camera` opens a USB camera by OpenCV index. Both options default to index `0` when supplied without a value. [NVIDIA Jetson camera documentation](https://docs.nvidia.com/jetson/archives/r36.5/DeveloperGuide/SD/CameraDevelopment/CameraSoftwareDevelopmentSolution.html)
+
+```bash
+# Jetson CSI camera and LAN dashboard (works with gdm3 stopped)
+python3 -m app.cooking_live --csi 0 --web --host 0.0.0.0 --port 8000
+
+# USB camera and dashboard
+python3 -m app.cooking_live --camera 0 --web
+
+# Pace a recorded clip for a dashboard demo
+python3 -m app.cooking_live --video path/to/video.mp4 --web --log-jsonl vision/runs/demo_vlm_log.jsonl
+```
+
+Open `http://<jetson-lan-ip>:8000` from a computer or phone on the same LAN. Use a trusted LAN for the dashboard, which allows connected browsers to add or select recipes. For local access, bind `--host 127.0.0.1`. The page uses embedded HTML, CSS and JS and serves the latest mask-overlay JPEG at up to 10 FPS. It supports up to four simultaneous MJPEG viewers and shows the visual scan rate, recipe progress, Qwen guidance, warnings and recent observations. Enable **中文语音播报** to speak new guidance and warnings on the viewing device. Offline speech depends on the device having a local Chinese voice. Use `--show` for an OpenCV preview when a desktop session is available.
+
+Camera timestamps use elapsed wall-clock time. Video timestamps use frame index divided by video FPS. Cameras and `--web` default to asynchronous inference. The vision loop keeps processing while one VLM request is in flight, and new requests that arrive during that inference are dropped. Video-only CLI runs synchronously by default. Use `--async-vlm` or `--no-async-vlm` to override the default. When a Web demo reaches the end of its input, the latest frame and history remain available until Ctrl+C.
+
+### Extend recipes and ask about the recording
+
+Use the dashboard’s **新增菜谱** form to enter an ID, dish name, comma-separated visual keywords and one step per line. It saves Markdown in `agent/recipes/` and adds the recipe to the picker immediately. IDs accept English letters, digits, underscores and hyphens. Select a recipe and press **开始烹饪** to reset progress for that recipe. For CLI use, pass an ID or a Chinese recipe name to `--recipe`. You can also add a Markdown recipe using the existing files as templates, with sections for `视觉关键词`, `制作步骤` and `注意事项`.
+
+Enter a question such as **55~63秒发生了什么？** under **历史追问**. The backend looks up observations around the requested time span in the active JSONL file. The default camera logs are `vision/runs/csi0_vlm_log.jsonl` and `vision/runs/camera0_vlm_log.jsonl` for index 0. Set `--log-jsonl` to a different path for each demo so time ranges refer to that session. When Qwen is busy, the dashboard asks you to retry after the current request.
+
+```bash
+python3 -m agent.history_qa --log vision/runs/demo_vlm_log.jsonl --question '55~63秒发生了什么？'
+```
+
+### Optional: Run Unit Tests (No GPU / VLM Server Required)
+```bash
+python3 -m unittest discover -s tests -v
+```
+All 32 unit tests run offline with mocked VLM/YOLO backends and pass on Jetson Orin Nano (Python 3.10).
 
 ### Optional: Run VLM server via `systemd`
 Create `~/.config/ag-qwen.env`:

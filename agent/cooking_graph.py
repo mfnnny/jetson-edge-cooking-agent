@@ -4,58 +4,47 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Literal, TypedDict
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
-from langgraph.graph import END, START, StateGraph
+from agent.recipe_store import load_recipes, retrieve_recipes
 
 QWEN_URL = "http://127.0.0.1:8080/v1/chat/completions"
 MAX_HISTORY = 12
 VALID_STATUSES = {"in_progress", "step_completed", "warning", "all_done", "ignore"}
 
-RECIPES = {
-    "tomato_egg": """菜名：番茄炒蛋
-步骤：
-1. 切番茄：用刀在砧板上切番茄。
-2. 打鸡蛋：把鸡蛋打入碗中搅拌。
-3. 炒鸡蛋：把鸡蛋倒入锅中用锅铲翻炒后盛出。
-4. 炒番茄并合炒：番茄下锅翻炒出汁，倒回鸡蛋翻炒盛入盘中出锅。
-""",
-    "scrambled_eggs": """菜名：蘑菇芝士炒蛋
-步骤：
-1. 备菜处理食材：清洗或切好蘑菇、准备芝士和配料。
-2. 打散鸡蛋：将鸡蛋打入碗中，用勺子或叉子搅拌均匀。
-3. 炒制食材与蛋液：在平底锅中翻炒蘑菇并倒入蛋液、加入芝士翻炒至凝固。
-4. 出锅装盘：将炒好的蘑菇芝士炒蛋盛入盘中完成制作。
-""",
-}
+# 保留旧的 ID 到菜谱文本映射。初始化会重新扫描磁盘。
+RECIPES = {recipe_id: recipe["content"] for recipe_id, recipe in load_recipes().items()}
 
 SYSTEM_PROMPT = """你是部署在厨房里的多模态烹饪引导助手。
-你会收到：菜谱、当前所在步骤号、已完成步骤、历史观察记忆、当前时间戳、YOLO检测到的物体提示，以及（可选）当前厨房画面。
+你会收到菜谱、当前步骤号、已完成步骤、历史观察记忆和当前时间戳。视觉提示包含 YOLO 分割检出的物体，可附带手-物交互（HOI）提示（含新开始、持续中、刚结束的交互）及当前厨房画面。
+当输入为左右双帧对比图（BEFORE / NOW）时，请结合前后变化判断动作是进行中还是已完成，避免过早宣布完成。
 请严格只输出一个 JSON 对象，不要输出任何多余文字，字段如下：
 {
-  "observation": "用一句话简短客观描述画面中正在发生什么（若画面是片头文字/无关画面则写'无关画面'）",
+  "observation": "用25字以内的一句话客观描述画面中正在发生什么（若画面是片头文字/无关画面则写'无关画面'）",
   "status": "in_progress" | "step_completed" | "warning" | "all_done" | "ignore",
-  "next_step": 整数（步骤完成时+1；全部完成/进行中/警告/忽略时保持当前步骤号）,
-  "message": "如果要提醒用户，写一句简短的中文下一步指导、纠错或完成祝贺；否则留空字符串"
+  "message": "如果要提醒用户，用30字以内的中文给出下一步指导、纠错或完成祝贺；否则留空字符串"
 }
 判断规则：
 - 若画面是字幕、片头、黑屏或明显与做菜无关 -> status 填 "ignore"，message 填 ""。
 - 若画面显示正在进行当前步骤，尚未结束 -> status 填 "in_progress"，message 填 ""。
-- 若画面明确表明当前步骤已完成，或已开始下一步的操作 -> 若还有下一步，填 "step_completed"、next_step+1 并给出下一步指导；若已是最后一步完成装盘，填 "all_done" 并祝贺出锅。
+- 若画面明确表明当前步骤已完成，或已开始下一步的操作 -> 若还有下一步，填 "step_completed" 并给出下一步指导；若已是最后一步完成装盘，填 "all_done" 并祝贺出锅。
 - 若明显漏步或拿错工具 -> status 填 "warning"，保持原步骤号并简短纠错。
 """
 
 
 class CookingState(TypedDict):
     recipe: str
+    recipe_title: str
+    recipe_steps_count: int
     current_step: int
     completed_steps: list[str]
     event_history: list[str]
     timestamp_str: str
     latest_event: str          # 纯文本事件或 YOLO 物体提示
-    image_b64: str             # 可选：512px 关键帧 JPEG base64（阅后即焚，不存历史）
+    image_b64: str             # 可选：关键帧 JPEG base64（阅后即焚，不存历史）
     observation: str           # Qwen-VL 本轮压缩出的客观事实描述
     status: str
     message: str
@@ -121,7 +110,7 @@ def analyze_event(state: CookingState) -> dict:
     call_ok = not bool(result.get("_error", False))
 
     cur_step = state["current_step"]
-    max_steps = _count_recipe_steps(state["recipe"])
+    max_steps = state.get("recipe_steps_count") or _count_recipe_steps(state["recipe"])
 
     raw_status = str(result.get("status", "in_progress")).strip()
     status = raw_status if raw_status in VALID_STATUSES else "ignore"
@@ -195,6 +184,8 @@ def route_action(state: CookingState) -> Literal["silent_wait", "print_message"]
 
 
 def build_graph():
+    from langgraph.graph import END, START, StateGraph
+
     builder = StateGraph(CookingState)
     builder.add_node("analyze_event", analyze_event)
     builder.add_node("silent_wait", silent_wait)
@@ -207,12 +198,31 @@ def build_graph():
     return builder.compile()
 
 
-def make_initial_state(recipe_key: str = "scrambled_eggs") -> CookingState:
-    if recipe_key not in RECIPES:
-        valid = ", ".join(sorted(RECIPES))
-        raise ValueError(f"Unknown recipe '{recipe_key}'. Available recipes: {valid}")
+def resolve_recipe(
+    recipe_query: str = "scrambled_eggs", recipes_dir: Path | None = None
+) -> dict:
+    recipes = load_recipes(recipes_dir)
+    recipe = recipes.get(recipe_query.strip())
+    if recipe is None:
+        matches = retrieve_recipes(recipe_query, recipes)
+        if not matches:
+            valid = ", ".join(recipes) or "无"
+            raise ValueError(f"未找到匹配的菜谱 {recipe_query!r}。可用 ID：{valid}")
+        recipe = matches[0]
+    return recipe
+
+
+def make_initial_state(
+    recipe_query: str = "scrambled_eggs", recipes_dir: Path | None = None
+) -> CookingState:
+    return initial_state_for_recipe(resolve_recipe(recipe_query, recipes_dir))
+
+
+def initial_state_for_recipe(recipe: dict) -> CookingState:
     return {
-        "recipe": RECIPES[recipe_key],
+        "recipe": recipe["content"],
+        "recipe_title": recipe["title"],
+        "recipe_steps_count": recipe["steps_count"],
         "current_step": 1,
         "completed_steps": [],
         "event_history": [],

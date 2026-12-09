@@ -11,7 +11,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from ultralytics import YOLO
 
 VISION_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = VISION_DIR.parent
@@ -20,9 +19,9 @@ DEFAULT_OUTPUT_DIR = VISION_DIR / "runs"
 
 # 通用物理交互类别定义（完全不绑定任何具体菜谱，与后续 RAG 彻底解耦）
 HAND_CLASSES = {"hand", "hand:left", "hand:right"}
-SURFACE_CLASSES = {
-    "board:chopping", "pan", "pot", "plate", "bowl", "sink",
-    "drawer", "cupboard", "fridge", "oven", "hob", "counter",
+SURFACE_CLASSES = {"board:chopping", "pan", "pot", "plate", "bowl", "sink"}
+IGNORED_FIXTURE_CLASSES = {
+    "drawer", "cupboard", "fridge", "oven", "hob", "counter", "wall", "floor",
 }
 
 
@@ -69,7 +68,10 @@ def extract_frame_relations(
 
     # B) 食材/厨具 与 容器/砧板 的空间包含关系（如 tomato 位于 board:chopping）
     surfaces = [o for o in items if o.cls_name in SURFACE_CLASSES]
-    others = [o for o in items if o.cls_name not in SURFACE_CLASSES]
+    others = [
+        o for o in items
+        if o.cls_name not in SURFACE_CLASSES and o.cls_name not in IGNORED_FIXTURE_CLASSES
+    ]
     for obj in others:
         obj_area = int(np.count_nonzero(obj.mask))
         if obj_area == 0:
@@ -202,6 +204,8 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
+    from ultralytics import YOLO
+
     if not args.video.is_file():
         raise FileNotFoundError(f"找不到视频文件: {args.video}")
     if not args.model.is_file():
