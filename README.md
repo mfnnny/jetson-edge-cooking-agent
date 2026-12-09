@@ -2,7 +2,7 @@
 
 A Fast-Slow dual-system cooking guidance pipeline running locally on an **8 GB Jetson Orin Nano** (JetPack 6.2, TensorRT 10.3).
 
-The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (model throughput: ~26.2 ms/frame, 38.2 FPS; live pipeline samples every 6th frame at ~5 FPS to save Jetson CPU/GPU budget). When a meaningful scene change occurs, the slow path forwards a 512px JPEG keyframe and detection hints to a local quantized `Qwen3.5-VL-4B` (`llama.cpp`) orchestrated by a **3-node LangGraph `StateGraph`** (`analyze_event`, `silent_wait`, `print_message`) routing on **5 LLM-classified statuses**.
+The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (model throughput: ~26.2 ms/frame, 38.2 FPS; live pipeline samples every 6th frame at ~5 FPS to save Jetson CPU/GPU budget) and computes pixel-level **hand-object interaction (HOI)** events directly on `160x160` binary masks (`vision/visor_events.py`). When a new interaction is confirmed (or during periodic heartbeat checks), the slow path forwards a 512px JPEG keyframe and structured HOI hints to a local quantized `Qwen3.5-VL-4B` (`llama.cpp`) orchestrated by a **3-node LangGraph `StateGraph`** (`analyze_event`, `silent_wait`, `print_message`) routing on **5 LLM-classified statuses**. A `--trigger jaccard` baseline mode is also retained for ablation comparison.
 
 ## On-Device Visual Segmentation Preview
 
@@ -17,8 +17,8 @@ The fast path runs an end-to-end NMS-free `YOLO26n-seg` TensorRT FP16 engine (mo
 ```mermaid
 flowchart LR
     CAM["Camera / 720p Video"] --> FAST["Fast Path<br/>YOLO26n-seg TensorRT FP16<br/>~26 ms/frame · 25 MiB GPU"]
-    FAST -- "Filters 97.4% of sampled frames" --> GATE{"Jaccard (< 0.5) &<br/>Interval Gate"}
-    GATE -- "512px Keyframe +<br/>Detection Hints" --> AGENT["Slow Path<br/>3-Node LangGraph StateGraph<br/>(5 Statuses + Anti-Repetition)"]
+    FAST -- "160x160 Mask HOI +<br/>Temporal Debounce" --> GATE{"HOI Event Gate<br/>(or Jaccard Baseline)"}
+    GATE -- "512px Keyframe +<br/>Structured HOI Hints" --> AGENT["Slow Path<br/>3-Node LangGraph StateGraph<br/>(5 Statuses + Anti-Repetition)"]
     AGENT <--> VLM["Local llama-server<br/>Qwen3.5-VL-4B Q4_K_M<br/>q8_0 KV Cache + FlashAttn"]
     AGENT --> OUT["Structured JSON Guidance<br/>& Warnings"]
 ```
@@ -30,9 +30,10 @@ flowchart LR
 | Vision model | `YOLO26n-seg` trained on 40,604 EPIC-KITCHENS VISOR polygon images (305 classes), 6.7 MB FP16 `.pt` |
 | TensorRT engine | Static-shape FP16 engine (`9.1 MB`), **26.2 ms/frame (38.2 FPS)** model throughput on 720p video, **25 MiB** GPU RAM (`cooking_live.py` scans at `stride=6`, ~5 FPS) |
 | Dual-model memory | YOLO + 4B VLM (`Q4_K_M` + `mmproj-F16`) running concurrently in **8 GB unified RAM** with `4096` context, zero OOM |
-| Frame filtering | Jaccard similarity (< 0.5) + min/max interval gating filters **97.4% of sampled frames (`stride=6`)** before calling VLM |
+| Frame filtering (`jaccard` baseline) | Jaccard similarity (< 0.5) + min/max interval gating filters **97.4% of sampled frames (`stride=6`)** before calling VLM |
+| Out-of-domain E2E (`jaccard` baseline) | 96 s real cooking video: **11 triggers (5.21 s avg)**, skips intros, tracks step progress, catches anomalous ingredient error |
+| Out-of-domain E2E (`hoi` mode) | *To be re-measured on Jetson after HOI merge (compare `--trigger hoi` vs `--trigger jaccard`)* |
 | Structured JSON latency | Dropped from **8.6 s to 0.35 s (-95.9%)** after disabling Qwen3.5 thinking mode |
-| Out-of-domain E2E test | 96 s real cooking video: **11 triggers (5.21 s avg)**, skips intros, tracks step progress, catches anomalous ingredient error |
 
 ## Jetson 8 GB Practical Tips & Debugging Notes
 
@@ -54,6 +55,7 @@ Running a vision model and a 4B VLM concurrently on an 8 GB unified-memory Jetso
 ## Known Limitations & Roadmap
 
 - **Spatial relation heuristics & sample log**: Earlier heuristic rules triggered inverted container relations (e.g., `drawer` inside `bowl` in the sample log `vision/runs/test_scrambled_eggs_events.jsonl`, which was recorded before this fix) because any 15-pixel overlap matched regardless of area ratio. This has been fixed by adding large fixtures (`drawer`, `counter`, etc.) to `SURFACE_CLASSES` and requiring both `overlap >= 15 px`, `overlap / obj_area >= 0.20`, and `obj_area <= surf_area`. Under dim kitchen lighting, `YOLO26n-seg` can still confuse visually similar classes (`bowl`/`plate`), which is why the slow VLM path inspects the 512px keyframe rather than relying purely on detection labels.
+- **Debounce persistence window**: In `--trigger hoi` mode, `TemporalEventAggregator` retains an active relation for up to `max_gap` (1.5 s) after disappearance to prevent flicker. Immediately after switching actions (e.g., moving from `bowl` to `pan`), the previous relation may briefly remain in the "ongoing interactions" hint, though the VLM still sees the live 512px keyframe.
 - **Language note**: Recipe templates and VLM system prompts in `agent/cooking_graph.py` are currently written in Chinese for local testing; JSON schema keys and pipeline interfaces are in English.
 - **Context ceiling**: On 8 GB unified memory, keeping `--ctx-size` at `4096` is the practical ceiling; higher context sizes still push into Swap.
 - **Python fast-path wrapper**: `app/cooking_live.py` currently wraps the TensorRT engine via `ultralytics`. Planned next step is rewriting the pre/post-processing and TensorRT inference loop in C++ (CMake + TensorRT C++ API + CUDA streams) to further cut CPU overhead and memory footprint.
@@ -63,12 +65,12 @@ Running a vision model and a 4B VLM concurrently on an 8 GB unified-memory Jetso
 ```text
 jetson-edge-cooking-agent/
 ├── app/
-│   ├── cooking_live.py          # Fast-Slow dual-system entrypoint
+│   ├── cooking_live.py          # Fast-Slow entrypoint (HOI mask trigger & Jaccard baseline)
 │   └── start_qwen.py            # Memory-tuned llama-server launcher
 ├── agent/
 │   └── cooking_graph.py         # 3-node LangGraph StateGraph (5 statuses) & memory policy
 ├── vision/
-│   ├── visor_events.py          # TensorRT instance segmentation -> interaction events
+│   ├── visor_events.py          # 160x160 Mask HOI extraction & temporal debounce (used by cooking_live.py)
 │   └── runs/
 │       └── test_scrambled_eggs_events.jsonl
 ├── services/
@@ -105,10 +107,18 @@ export QWEN_GGUF=/path/to/Qwen3.5-4B-Q4_K_M.gguf
 export QWEN_MMPROJ=/path/to/mmproj-F16.gguf
 python3 app/start_qwen.py
 
-# Run the Fast-Slow pipeline as a module
+# Run the Fast-Slow pipeline with Mask HOI trigger (default)
 python3 -m app.cooking_live \
   --video path/to/video.mp4 \
   --recipe scrambled_eggs \
+  --trigger hoi \
+  --model vision/yolo26n_visor_seg.engine
+
+# Or run the Jaccard baseline on the same video for ablation comparison
+python3 -m app.cooking_live \
+  --video path/to/video.mp4 \
+  --recipe scrambled_eggs \
+  --trigger jaccard \
   --model vision/yolo26n_visor_seg.engine
 ```
 

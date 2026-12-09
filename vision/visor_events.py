@@ -133,6 +133,12 @@ class TemporalEventAggregator:
 
         return emitted
 
+    def confirmed_relations(self) -> list[tuple[str, str, str]]:
+        """返回当前仍在持续且已通过时序确认的活跃交互关系列表。"""
+        return sorted(
+            rec.key for rec in self.active.values() if rec.confirmed
+        )
+
     def flush(self) -> list[dict]:
         """视频结束时，把尚未收尾的已确认持续动作统一结算输出。"""
         emitted = [self._make_end_event(rec) for rec in self.active.values() if rec.confirmed]
