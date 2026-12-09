@@ -101,13 +101,10 @@ jetson-edge-cooking-agent/
 └── LICENSE
 ```
 
-> 大体积二进制文件（`.pt`、`.onnx`、设备专属 `.engine` 与原始测试视频）未纳入 Git。请从 [GitHub Releases (`v0.1.0`)](https://github.com/mfnnny/jetson-edge-cooking-agent/releases/tag/v0.1.0) 下载预训练的 `yolo26n_visor_seg.pt` 权重，并在目标 Jetson 设备上本地导出 TensorRT `.engine`。
-
 ---
 
 ## 快速开始
 
-> **Jetson OpenCV 注意事项**：JetPack 自带带 CUDA/GStreamer 支持的 OpenCV，请勿在 Jetson 上运行 `pip install opencv-python` 覆盖系统版本；升级 `ultralytics` 时建议加 `--no-deps` 以保护 NVIDIA 官方 CUDA 版 PyTorch。
 
 ### 1. 编译带 CUDA 支持的 `llama.cpp`（在仓库外执行）
 ```bash
