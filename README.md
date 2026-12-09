@@ -78,7 +78,7 @@ jetson-edge-cooking-agent/
 └── LICENSE
 ```
 
-> Weights (`.pt` / `.onnx`), device-specific TensorRT `.engine` files, and raw videos are excluded from Git. Pre-trained `yolo26n_visor_seg.pt` weights are available upon request (or via GitHub Releases once uploaded); export the `.engine` directly on your target Jetson device.
+> Large binaries (`.pt`, `.onnx`, hardware-specific `.engine`, and raw videos) are excluded from Git. Download the pre-trained `yolo26n_visor_seg.pt` weights from [GitHub Releases (`v0.1.0`)](https://github.com/mfnnny/jetson-edge-cooking-agent/releases/tag/v0.1.0) and export the TensorRT `.engine` directly on your target Jetson device.
 
 ## Quick Start
 
@@ -90,9 +90,13 @@ git clone https://github.com/ggml-org/llama.cpp && cd llama.cpp
 cmake -B build -DGGML_CUDA=ON && cmake --build build -j
 ```
 
-### 2. Export engine & run pipeline (from this repo root)
+### 2. Download weights, export engine & run pipeline (from this repo root)
 ```bash
-# Export TensorRT FP16 engine on Jetson (place yolo26n_visor_seg.pt under vision/)
+# Download pre-trained YOLO26n-seg weights from Release v0.1.0
+wget -O vision/yolo26n_visor_seg.pt \
+  https://github.com/mfnnny/jetson-edge-cooking-agent/releases/download/v0.1.0/yolo26n_visor_seg.pt
+
+# Export TensorRT FP16 engine on Jetson
 yolo export model=vision/yolo26n_visor_seg.pt format=engine half=True imgsz=640
 
 # Launch local quantized VLM server (override paths via env vars if needed)
