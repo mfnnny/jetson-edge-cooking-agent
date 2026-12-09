@@ -2,21 +2,11 @@
 
 [English](README.md) | [简体中文](README_zh.md)
 
-一套完全离线运行在 **NVIDIA Jetson Orin Nano 8 GB**多模态烹饪引导智能体**。
+一套完全离线运行在 **NVIDIA Jetson Orin Nano 8 GB** 上的多模态烹饪引导智能体。
 
 * **快系统（System 1）**：运行`YOLO26n-seg` TensorRT FP16 引擎，直接在 `160×160` 低分辨率二值掩码上计算像素级 **手-物交互（HOI）** 。
 * **慢系统（System 2）**：当检测到交互开始、交互结束或到达心跳检查间隔时，将 **`BEFORE / NOW` 双帧横向对比拼图**与结构化 HOI 提示发送至本地模型`Qwen3.5-VL-4B`，由 **3 节点 LangGraph `StateGraph`**（`analyze_event`、`silent_wait`、`print_message`）基于 **5 种确定性状态** 路由决策，实现静默等待、步骤推进、纠错警告与出锅收尾。
-* **能力**：支持 **Jetson 摄像头/ 离线视频** 输入源、**异步双线程不卡顿推理**、**局域网 Web 实时控制台**。
-
----
-
-## 板端实例分割实测预览
-
-| 锅内翻炒食材（`food` 掩码） | 搅打蛋液（`hand:right` + `plate`） | 锅具操作交互（`hand:left`） |
-| :---: | :---: | :---: |
-| ![Pan Food Segmentation](docs/assets/demo_pan_food_seg.jpg) | ![Hand Bowl Segmentation](docs/assets/demo_hand_bowl_seg.jpg) | ![Cooking Hand Segmentation](docs/assets/demo_cooking_hand_seg.jpg) |
-
-*在 8 GB 统一内存的 Jetson Orin Nano 上，于 720p 域外真实做菜视频中与 `Qwen3.5-VL-4B` 并运行 `YOLO26n-seg`。*
+* **能力**：支持 **Jetson 摄像头 / 离线视频** 输入源、**异步双线程不卡顿推理**、**局域网 Web 实时控制台**。
 
 ---
 
@@ -57,8 +47,7 @@ jetson-edge-cooking-agent/
 │   └── runs/
 │       └── test_scrambled_eggs_events.jsonl
 ├── services/
-│   └── ag-qwen.service          
-├── docs/assets/                 
+│   └── ag-qwen.service
 ├── README.md                    
 ├── README_zh.md                 
 ├── requirements.txt
