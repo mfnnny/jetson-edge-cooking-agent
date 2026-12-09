@@ -90,11 +90,9 @@ jetson-edge-cooking-agent/
 └── LICENSE
 ```
 
-> Large binaries (`.pt`, `.onnx`, hardware-specific `.engine`, and raw videos) are excluded from Git. Download the pre-trained `yolo26n_visor_seg.pt` weights from [GitHub Releases (`v0.1.0`)](https://github.com/mfnnny/jetson-edge-cooking-agent/releases/tag/v0.1.0) and export the TensorRT `.engine` directly on your target Jetson device.
 
 ## Quick Start
 
-> **Jetson OpenCV note**: JetPack ships with a CUDA-enabled OpenCV build. Avoid overwriting it with `pip install opencv-python` on Jetson; install only `ultralytics`, `numpy`, and `langgraph` if OpenCV is already present.
 
 ### 1. Build `llama.cpp` with CUDA support (outside this repo)
 ```bash
