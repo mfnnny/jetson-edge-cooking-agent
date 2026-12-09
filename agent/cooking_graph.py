@@ -1,5 +1,3 @@
-"""LangGraph 多模态烹饪状态机：支持纯文本事件，也支持 YOLO 关键帧 + Qwen-VL 看图。"""
-
 from __future__ import annotations
 
 import json
@@ -15,7 +13,6 @@ QWEN_URL = "http://127.0.0.1:8080/v1/chat/completions"
 MAX_HISTORY = 12
 VALID_STATUSES = {"in_progress", "step_completed", "warning", "all_done", "ignore"}
 
-# 保留旧的 ID 到菜谱文本映射。初始化会重新扫描磁盘。
 RECIPES = {recipe_id: recipe["content"] for recipe_id, recipe in load_recipes().items()}
 
 SYSTEM_PROMPT = """你是部署在厨房里的多模态烹饪引导助手。
@@ -43,9 +40,9 @@ class CookingState(TypedDict):
     completed_steps: list[str]
     event_history: list[str]
     timestamp_str: str
-    latest_event: str          # 纯文本事件或 YOLO 物体提示
-    image_b64: str             # 可选：关键帧 JPEG base64（阅后即焚，不存历史）
-    observation: str           # Qwen-VL 本轮压缩出的客观事实描述
+    latest_event: str
+    image_b64: str
+    observation: str
     status: str
     message: str
     last_guidance: str
@@ -53,7 +50,6 @@ class CookingState(TypedDict):
 
 
 def call_local_qwen(user_text: str, image_b64: str = "") -> dict:
-    """调用本地 llama-server（自动兼容纯文本模式与多模态看图模式）。"""
     if image_b64:
         user_content = [
             {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{image_b64}"}},
@@ -97,7 +93,6 @@ def _count_recipe_steps(recipe_text: str) -> int:
 
 
 def analyze_event(state: CookingState) -> dict:
-    """节点1（多模态大脑分析站）：看图 + 结合历史文本记忆推理当前进度。"""
     prompt = (
         f"{state['recipe']}\n"
         f"当前步骤号：第 {state['current_step']} 步\n"
@@ -115,17 +110,14 @@ def analyze_event(state: CookingState) -> dict:
     raw_status = str(result.get("status", "in_progress")).strip()
     status = raw_status if raw_status in VALID_STATUSES else "ignore"
 
-    # 步骤推进完全由确定性状态机依据 status 决定，不采信模型输出的 next_step
     if status == "step_completed":
         if cur_step >= max_steps:
-            # 最后一步完成时自动升格为 all_done，避免永远卡在最后一步
             status = "all_done"
             next_step = max_steps
         else:
             next_step = cur_step + 1
     elif status == "all_done":
         if cur_step < max_steps:
-            # 尚未到最后一步却提前判 all_done，降级为 step_completed 防止跳步收尾
             status = "step_completed"
             next_step = cur_step + 1
         else:
@@ -136,7 +128,6 @@ def analyze_event(state: CookingState) -> dict:
     observation = str(result.get("observation", "")).strip()
     message = str(result.get("message", "")).strip()
 
-    # 关键记忆管理：图片阅后即焚，只把非 ignore 的一句话文本观察记入滑动窗口
     history = list(state["event_history"])
     if status != "ignore" and observation:
         history = (history + [f"[{state['timestamp_str']}] {observation}"])[-MAX_HISTORY:]
@@ -154,18 +145,16 @@ def analyze_event(state: CookingState) -> dict:
         "observation": observation,
         "status": status,
         "message": message,
-        "image_b64": "",  # 立刻释放本轮图片引用
+        "image_b64": "",
         "last_call_ok": call_ok,
     }
 
 
 def silent_wait(state: CookingState) -> dict:
-    """节点2（静默站）：进行中或无关画面，不打扰用户。"""
     return {}
 
 
 def print_message(state: CookingState) -> dict:
-    """节点3（播报站）：打印指导/纠错，并记录防复读。"""
     print(
         f"  >>> [{state['status']}] 当前步骤: 第 {state['current_step']} 步 | "
         f"指导: {state['message']}",
@@ -175,7 +164,6 @@ def print_message(state: CookingState) -> dict:
 
 
 def route_action(state: CookingState) -> Literal["silent_wait", "print_message"]:
-    """条件边：只有需要提醒且不是重复话术时才走向播报站。"""
     need_speak = state["status"] in ("step_completed", "warning", "all_done")
     not_repeat = bool(state["message"]) and state["message"] != state["last_guidance"]
     if need_speak and not_repeat:

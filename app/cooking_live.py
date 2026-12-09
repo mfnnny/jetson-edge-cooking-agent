@@ -1,10 +1,3 @@
-"""Fast-Slow 双系统主程序：YOLO26-seg 分割交互事件驱动 -> LangGraph + Qwen3.5-VL 慢系统看图指导。
-
-支持两种快系统触发模式以便消融对比：
-- hoi（默认）：基于 160x160 实例分割 Mask 计算手-物交互（HOI）+ 时序防抖触发；
-- jaccard（基线）：仅基于检出类别集合的 Jaccard 相似度变化触发。
-"""
-
 from __future__ import annotations
 
 import argparse
@@ -51,7 +44,6 @@ def resize_frame(frame, max_side: int):
 
 
 def encode_keyframe(frame, max_side: int = 512, quality: int = 80) -> str:
-    """按最长边限制等比缩小关键帧，并编码为 JPEG base64。"""
     frame = resize_frame(frame, max_side)
     ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
     if not ok:
@@ -65,7 +57,6 @@ def fmt_time(sec: float) -> str:
 
 
 def build_pair_collage(prev_frame, prev_ts, cur_frame, cur_ts, max_width=448):
-    """拼接缩小后的参考帧，整张拼图宽度不超过 max_width。"""
     if prev_frame is None or prev_ts is None or max_width < 2:
         return resize_frame(cur_frame, max_width)
 
@@ -116,7 +107,6 @@ def render_preview(frame, objects):
         palette[pixels] = PREVIEW_COLORS[color_index]
         coverage[pixels] = 255
 
-    # Ultralytics 默认掩码对应 letterbox 后的输入，移除填充再叠到原画面。
     height, width = preview.shape[:2]
     scale = min(mask_w / width, mask_h / height)
     inner_w, inner_h = max(1, round(width * scale)), max(1, round(height * scale))
@@ -167,7 +157,6 @@ def run_vlm_request(graph, shared: SharedDashboardState, state: dict, request: V
 
 
 class AsyncVLMWorker:
-    """只有一个推理席位，已接单或正在推理时拒绝新请求。"""
 
     def __init__(self, graph, shared: SharedDashboardState):
         self.graph = graph
@@ -198,7 +187,7 @@ class AsyncVLMWorker:
                 state, request = self._job
                 self._job = None
             run_vlm_request(self.graph, self.shared, state, request)
-            del state, request  # 空闲期间也释放关键帧。
+            del state, request
 
     def close(self) -> None:
         with self._ready:
@@ -220,7 +209,6 @@ def should_trigger_jaccard(
     min_interval: float,
     max_interval: float,
 ) -> str:
-    """基线触发器：基于物体类别集合 Jaccard 变化 + 时间间隔门控。"""
     if not cur_objs:
         return ""
     dt = t_sec - last_trigger_t
@@ -251,7 +239,6 @@ def should_trigger_hoi(
     *,
     pending_ends: list[dict] | deque[dict] | None = None,
 ) -> str:
-    """最小间隔后报告交互变化，有持续交互或检出目标时按最大间隔检查。"""
     dt = t_sec - last_trigger_t
     if dt < min_interval:
         return ""
@@ -273,7 +260,6 @@ def build_hoi_hint(
     *,
     pending_ends: list[dict] | deque[dict] | None = None,
 ) -> str:
-    """构造紧凑的 HOI 结构化提示，限制关系条数以保护 4096 上下文预算。"""
     parts = [f"检测到物体: {', '.join(sorted(cur_objs)) or '无'}"]
     if new_starts:
         started_strs = [
@@ -393,7 +379,6 @@ def run_capture(args, cap, name, yolo, graph, shared, worker) -> tuple[int, floa
     generation = shared.progress()[0]
     last_trigger_t = -999.0
     last_objs: set[str] = set()
-    # 节流期间保留开始和结束事件，下一次触发时一起报告。
     event_limit = 16 if worker is not None else None
     pending_starts = deque(maxlen=event_limit)
     pending_ends = deque(maxlen=event_limit)
@@ -431,7 +416,6 @@ def run_capture(args, cap, name, yolo, graph, shared, worker) -> tuple[int, floa
             break
 
         if args.pair_collage and (not references or t_sec - references[-1][0] >= REFERENCE_INTERVAL):
-            # 按时间间隔采样，保证 30 FPS 输入下十张参考帧也能覆盖约四秒。
             reference = resize_frame(frame, max(1, args.keyframe_size // 2))
             references.append((t_sec, reference.copy() if reference is frame else reference))
 

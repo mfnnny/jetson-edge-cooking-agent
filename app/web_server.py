@@ -1,5 +1,3 @@
-"""局域网控制台。每个客户端只读取最新 JPEG，共享状态不保存视频队列。"""
-
 from __future__ import annotations
 
 import json
@@ -119,7 +117,6 @@ class SharedDashboardState:
 
     def next_frame(self, after: int, stopping: threading.Event) -> tuple[int, bytes | None]:
         with self._changed:
-            # 静止画面定期重发，以便检测断开的客户端。
             self._changed.wait_for(lambda: self._frame_number != after or stopping.is_set(), timeout=2)
             return self._frame_number, self._jpeg
 
@@ -207,7 +204,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             pass
 
     def log_message(self, format, *args):
-        pass  # 状态轮询与 MJPEG 重连不写访问日志。
+        pass
 
     def _send(self, status: int, content_type: str, body: bytes) -> None:
         self.send_response(status)

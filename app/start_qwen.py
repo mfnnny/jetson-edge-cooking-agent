@@ -26,7 +26,7 @@ def main():
         "--n-gpu-layers", "99",
         "--cache-type-k", "q8_0",
         "--cache-type-v", "q8_0",
-        "--cache-ram", "0",   # 关闭服务端旧图片缓存囤积，彻底杜绝越跑越爆内存
+        "--cache-ram", "0",
         "--flash-attn", "on",
     ]
     print(f"模型：{model.name} + {mmproj.name}", flush=True)

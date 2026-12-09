@@ -1,5 +1,3 @@
-"""检索视频观测日志，依据指定时间段的记录回答问题。"""
-
 from __future__ import annotations
 
 import argparse
@@ -27,7 +25,6 @@ SYSTEM_PROMPT = """你是烹饪视频历史问答助手。只依据提供的日�
 
 
 def load_vlm_log(log_path: Path) -> list[dict]:
-    """读取 Milestone 1 JSONL 观测日志，保留每条记录的原始字段。"""
     records = []
     with log_path.open(encoding="utf-8-sig") as log_file:
         for number, line in enumerate(log_file, 1):
@@ -53,13 +50,11 @@ def _to_seconds(value: str) -> float:
 
 
 def parse_time_range(question: str) -> tuple[float | None, float | None]:
-    """解析中文秒数或分秒区间，单个时间点取前后各三秒。"""
     question = normalize("NFKC", question)
     for match in _TIME_RANGE.finditer(question):
         start, end = match.groups()
         if not any(unit in start or unit in end for unit in ("分", "秒")):
             continue
-        # 省略单位时默认按秒，纯分钟区间可共用“分”。
         if "分" in end and "秒" not in end and not _TIME.fullmatch(start):
             start += "分"
         if "分" in start and "秒" not in start and not _TIME.fullmatch(end):
@@ -77,7 +72,6 @@ def parse_time_range(question: str) -> tuple[float | None, float | None]:
 def select_evidence(
     records: list[dict], start_sec: float | None, end_sec: float | None, max_items: int = 12
 ) -> list[dict]:
-    """按时间顺序返回区间内记录及前后各一条邻近记录。"""
     ordered = sorted(records, key=lambda record: record["timestamp_sec"])
     if start_sec is None and end_sec is None:
         return ordered[-max_items:] if max_items > 0 else []
@@ -101,7 +95,6 @@ def _position(timestamp: float, start_sec: float | None, end_sec: float | None) 
 def answer_history_question(
     log_path: Path, question: str, start_sec: float | None = None, end_sec: float | None = None
 ) -> dict:
-    """返回历史问答结果和实际检索到的证据。"""
     if start_sec is None and end_sec is None:
         start_sec, end_sec = parse_time_range(question)
     time_range = [start_sec, end_sec]

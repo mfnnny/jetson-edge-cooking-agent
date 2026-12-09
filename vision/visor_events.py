@@ -1,5 +1,3 @@
-"""VISOR TensorRT 实例分割 -> 通用手-物交互事件流 -> 可选接入 LangGraph + Qwen 指导。"""
-
 from __future__ import annotations
 
 import argparse
@@ -17,7 +15,6 @@ PROJECT_ROOT = VISION_DIR.parent
 DEFAULT_MODEL = VISION_DIR / "yolo26n_visor_seg.engine"
 DEFAULT_OUTPUT_DIR = VISION_DIR / "runs"
 
-# 通用物理交互类别定义（完全不绑定任何具体菜谱，与后续 RAG 彻底解耦）
 HAND_CLASSES = {"hand", "hand:left", "hand:right"}
 SURFACE_CLASSES = {"board:chopping", "pan", "pot", "plate", "bowl", "sink"}
 IGNORED_FIXTURE_CLASSES = {
@@ -27,16 +24,14 @@ IGNORED_FIXTURE_CLASSES = {
 
 @dataclass
 class SegObject:
-    """单帧检测到的一个实例分割目标。"""
     cls_name: str
     conf: float
-    mask: np.ndarray  # 低分辨率二值掩码 uint8 (0 或 1)，如 160x160
+    mask: np.ndarray
 
 
 @dataclass
 class ActiveRelation:
-    """正在持续追踪中的跨帧交互关系。"""
-    key: tuple[str, str, str]  # (主体, 关系, 客体)
+    key: tuple[str, str, str]
     start_t: float
     last_seen_t: float
     hit_frames: int = 1
@@ -48,17 +43,14 @@ def extract_frame_relations(
     dilate_px: int = 5,
     min_overlap_px: int = 15,
 ) -> list[tuple[str, str, str]]:
-    """第 2 步：基于像素级 Mask 提取单帧中的通用活跃交互关系。"""
     hands = [o for o in objects if o.cls_name in HAND_CLASSES]
     items = [o for o in objects if o.cls_name not in HAND_CLASSES]
 
-    # 构造椭圆膨胀核：把手的 Mask 稍微往外扩一圈，用来捕捉“紧邻/握持”接触
     kernel = cv2.getStructuringElement(
         cv2.MORPH_ELLIPSE, (dilate_px * 2 + 1, dilate_px * 2 + 1)
     )
     relations: set[tuple[str, str, str]] = set()
 
-    # A) 手-物接触（HOI）：只要手没碰到的背景杂物，天然不会产生事件
     for hand in hands:
         hand_dilated = cv2.dilate(hand.mask, kernel, iterations=1)
         for item in items:
@@ -66,7 +58,6 @@ def extract_frame_relations(
             if overlap >= min_overlap_px:
                 relations.add((hand.cls_name, "接触/操作", item.cls_name))
 
-    # B) 食材/厨具 与 容器/砧板 的空间包含关系（如 tomato 位于 board:chopping）
     surfaces = [o for o in items if o.cls_name in SURFACE_CLASSES]
     others = [
         o for o in items
@@ -78,7 +69,6 @@ def extract_frame_relations(
             continue
         for surf in surfaces:
             surf_area = int(np.count_nonzero(surf.mask))
-            # 面积更大的物体不能“位于”面积更小的容器中，且需同时满足像素数与面积占比阈值
             if obj_area > surf_area:
                 continue
             overlap = int(np.count_nonzero(obj.mask & surf.mask))
@@ -89,19 +79,16 @@ def extract_frame_relations(
 
 
 class TemporalEventAggregator:
-    """第 3 步：跨帧时序防抖与事件合并器。"""
 
     def __init__(self, min_confirm_sec: float = 0.8, max_gap_sec: float = 1.5):
-        self.min_confirm_sec = min_confirm_sec  # 至少持续 0.8s 才确认“开始”（防瞬时误检）
-        self.max_gap_sec = max_gap_sec          # 允许短暂漏检 1.5s 不断开（防动作碎片化）
+        self.min_confirm_sec = min_confirm_sec
+        self.max_gap_sec = max_gap_sec
         self.active: dict[tuple[str, str, str], ActiveRelation] = {}
 
     def update(self, t_sec: float, frame_relations: list[tuple[str, str, str]]) -> list[dict]:
-        """输入当前帧时间与单帧关系，返回本帧触发的结构化事件列表。"""
         emitted: list[dict] = []
         seen_now = set(frame_relations)
 
-        # 1) 更新本帧出现的关系
         for key in seen_now:
             if key not in self.active:
                 self.active[key] = ActiveRelation(key=key, start_t=t_sec, last_seen_t=t_sec)
@@ -123,7 +110,6 @@ class TemporalEventAggregator:
                         "text": text,
                     })
 
-        # 2) 检查超时消失的关系，输出“完成持续动作”
         for key in list(self.active.keys()):
             if key in seen_now:
                 continue
@@ -136,13 +122,11 @@ class TemporalEventAggregator:
         return emitted
 
     def confirmed_relations(self) -> list[tuple[str, str, str]]:
-        """返回当前仍在持续且已通过时序确认的活跃交互关系列表。"""
         return sorted(
             rec.key for rec in self.active.values() if rec.confirmed
         )
 
     def flush(self) -> list[dict]:
-        """视频结束时，把尚未收尾的已确认持续动作统一结算输出。"""
         emitted = [self._make_end_event(rec) for rec in self.active.values() if rec.confirmed]
         self.active.clear()
         return emitted
@@ -172,13 +156,11 @@ class TemporalEventAggregator:
 
 
 def parse_seg_objects(result, names: dict[int, str]) -> list[SegObject]:
-    """从 Ultralytics 单帧推理结果中取出类别和低分辨率二值 Mask。"""
     if result.boxes is None or result.masks is None or len(result.boxes) == 0:
         return []
 
     cls_ids = result.boxes.cls.int().cpu().tolist()
     confs = result.boxes.conf.float().cpu().tolist()
-    # 直接在模型原生低分辨率 (如 160x160) 上做二值化，避免还原到 1080p 拖慢 Jetson CPU
     masks_np = (result.masks.data.cpu().numpy() > 0.5).astype(np.uint8)
 
     objects: list[SegObject] = []
@@ -211,7 +193,6 @@ def main() -> None:
     if not args.model.is_file():
         raise FileNotFoundError(f"找不到模型文件: {args.model}")
 
-    # 可选加载 LangGraph + Qwen 烹饪状态机
     qwen_app = None
     qwen_state = None
     if args.with_qwen:
@@ -296,7 +277,6 @@ def main() -> None:
 
             frame_idx += 1
 
-        # 视频结束，结算尚未关闭的持续事件
         handle_events(aggregator.flush())
 
     cap.release()
