@@ -93,7 +93,10 @@ def call_local_qwen(user_text: str, image_b64: str = "") -> dict:
         with urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8"))
         content = data["choices"][0]["message"]["content"]
-        return json.loads(content)
+        parsed = json.loads(content)
+        if not isinstance(parsed, dict):
+            raise TypeError(f"expected JSON object, got {type(parsed).__name__}")
+        return parsed
     except (URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError, TypeError) as exc:
         print(f"  [WARN] local VLM call failed ({exc}); degrading to ignore", flush=True)
         return {"_error": True, "status": "ignore", "observation": "", "message": ""}
@@ -123,15 +126,21 @@ def analyze_event(state: CookingState) -> dict:
     raw_status = str(result.get("status", "in_progress")).strip()
     status = raw_status if raw_status in VALID_STATUSES else "ignore"
 
-    try:
-        raw_next = int(result.get("next_step", cur_step))
-    except (ValueError, TypeError):
-        raw_next = cur_step
-
+    # 步骤推进完全由确定性状态机依据 status 决定，不采信模型输出的 next_step
     if status == "step_completed":
-        next_step = min(max(raw_next, cur_step + 1), cur_step + 1, max_steps)
+        if cur_step >= max_steps:
+            # 最后一步完成时自动升格为 all_done，避免永远卡在最后一步
+            status = "all_done"
+            next_step = max_steps
+        else:
+            next_step = cur_step + 1
     elif status == "all_done":
-        next_step = max_steps
+        if cur_step < max_steps:
+            # 尚未到最后一步却提前判 all_done，降级为 step_completed 防止跳步收尾
+            status = "step_completed"
+            next_step = cur_step + 1
+        else:
+            next_step = max_steps
     else:
         next_step = cur_step
 
@@ -199,6 +208,9 @@ def build_graph():
 
 
 def make_initial_state(recipe_key: str = "scrambled_eggs") -> CookingState:
+    if recipe_key not in RECIPES:
+        valid = ", ".join(sorted(RECIPES))
+        raise ValueError(f"Unknown recipe '{recipe_key}'. Available recipes: {valid}")
     return {
         "recipe": RECIPES[recipe_key],
         "current_step": 1,

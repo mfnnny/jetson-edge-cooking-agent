@@ -20,7 +20,10 @@ DEFAULT_OUTPUT_DIR = VISION_DIR / "runs"
 
 # 通用物理交互类别定义（完全不绑定任何具体菜谱，与后续 RAG 彻底解耦）
 HAND_CLASSES = {"hand", "hand:left", "hand:right"}
-SURFACE_CLASSES = {"board:chopping", "pan", "pot", "plate", "bowl", "sink"}
+SURFACE_CLASSES = {
+    "board:chopping", "pan", "pot", "plate", "bowl", "sink",
+    "drawer", "cupboard", "fridge", "oven", "hob", "counter",
+}
 
 
 @dataclass
@@ -68,10 +71,16 @@ def extract_frame_relations(
     surfaces = [o for o in items if o.cls_name in SURFACE_CLASSES]
     others = [o for o in items if o.cls_name not in SURFACE_CLASSES]
     for obj in others:
-        obj_area = max(int(np.count_nonzero(obj.mask)), 1)
+        obj_area = int(np.count_nonzero(obj.mask))
+        if obj_area == 0:
+            continue
         for surf in surfaces:
+            surf_area = int(np.count_nonzero(surf.mask))
+            # 面积更大的物体不能“位于”面积更小的容器中，且需同时满足像素数与面积占比阈值
+            if obj_area > surf_area:
+                continue
             overlap = int(np.count_nonzero(obj.mask & surf.mask))
-            if overlap / obj_area >= 0.20 or overlap >= min_overlap_px:
+            if overlap >= min_overlap_px and (overlap / obj_area) >= 0.20:
                 relations.add((obj.cls_name, "位于/进入", surf.cls_name))
 
     return sorted(relations)
@@ -201,7 +210,10 @@ def main() -> None:
         from agent.cooking_graph import build_graph, make_initial_state
 
         qwen_app = build_graph()
-        qwen_state = make_initial_state(args.recipe)
+        try:
+            qwen_state = make_initial_state(args.recipe)
+        except ValueError as exc:
+            raise SystemExit(f"[ERROR] {exc}") from exc
         print(f"已接入 LangGraph + 本地 Qwen 状态机（菜谱: {args.recipe}）", flush=True)
 
     print(f"加载模型: {args.model}", flush=True)
