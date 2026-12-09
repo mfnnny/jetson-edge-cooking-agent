@@ -84,7 +84,6 @@ jetson-edge-cooking-agent/
 ├── services/
 │   └── ag-qwen.service          # systemd user unit for local VLM server
 ├── docs/assets/                 # On-device segmentation screenshots
-├── tests/                       # 32 offline unit tests (Milestone 1–3)
 ├── README.md                    # English documentation
 ├── README_zh.md                 # Chinese documentation (简体中文文档)
 ├── requirements.txt
@@ -163,12 +162,6 @@ Enter a question such as **55~63秒发生了什么？** under **历史追问**. 
 ```bash
 python3 -m agent.history_qa --log vision/runs/demo_vlm_log.jsonl --question '55~63秒发生了什么？'
 ```
-
-### Optional: Run Unit Tests (No GPU / VLM Server Required)
-```bash
-python3 -m unittest discover -s tests -v
-```
-All 32 unit tests run offline with mocked VLM/YOLO backends and pass on Jetson Orin Nano (Python 3.10).
 
 ### Optional: Run VLM server via `systemd`
 Create `~/.config/ag-qwen.env`:

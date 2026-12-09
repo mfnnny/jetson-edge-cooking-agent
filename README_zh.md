@@ -53,7 +53,6 @@ flowchart LR
 | 域外视频端到端（`jaccard` 基线） | 96 秒真实做菜视频：唤醒 **11 次（均值 5.21 s/次）**，自动忽略片头、推进步骤并精准捕获“误加牛奶”纠错 |
 | 域外视频端到端（`hoi` + 双帧模式） | *待在 Jetson 上复测补全（支持用 `--trigger hoi` 与 `--trigger jaccard` 同视频严格消融对比）* |
 | 结构化 JSON 推理延迟 | 关闭 Qwen3.5 思考模式后，单次纯文本 JSON 延迟从 **8.6 s 降至 0.35 s（-95.9%）** |
-| 单元测试覆盖 | **32 / 32 项全部通过**（Jetson Orin Nano Python 3.10.12 实测 1.04 s 全绿，无需 GPU 与实机 VLM） |
 
 ---
 
@@ -96,7 +95,6 @@ jetson-edge-cooking-agent/
 ├── services/
 │   └── ag-qwen.service          # 本地 VLM 服务的 systemd 用户单元配置
 ├── docs/assets/                 # 板端分割实测截图
-├── tests/                       # 32 项离线单元测试（覆盖 Milestone 1–3 全部核心逻辑）
 ├── README.md                    # 英文文档
 ├── README_zh.md                 # 简体中文文档（本文件）
 ├── requirements.txt
@@ -172,12 +170,7 @@ python3 -m agent.history_qa \
   --question "55~63秒发生了什么？"
 ```
 
-### 5. 运行离线单元测试（无需 GPU 与 VLM 服务）
-```bash
-python3 -m unittest discover -s tests -v
-```
-
-### 6. 可选：使用 `systemd` 后台托管本地 VLM 服务
+### 5. 可选：使用 `systemd` 后台托管本地 VLM 服务
 创建 `~/.config/ag-qwen.env`：
 ```ini
 LLAMA_SERVER=/home/nvidia/llama.cpp/build/bin/llama-server
